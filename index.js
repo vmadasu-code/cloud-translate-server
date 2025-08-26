@@ -1,70 +1,71 @@
-import express from "express";
-import cors from "cors";
-import dotenv from "dotenv";
-import axios from "axios";
+// index.js
+// A minimal Translate proxy: POST /translate { text, source, target } -> { translatedText }
 
-dotenv.config();
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import { v2 as TranslateV2 } from '@google-cloud/translate';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "*")
-  .split(",")
-  .map(s => s.trim());
 
-app.use(express.json());
+app.use(cors());             // allow all origins (fine for an app client)
+app.use(express.json());     // parse JSON bodies
 
-// CORS
-app.use(
-  cors({
-    origin: (origin, cb) => {
-      if (!origin || ALLOWED_ORIGINS.includes("*") || ALLOWED_ORIGINS.includes(origin)) {
-        cb(null, true);
-      } else {
-        cb(new Error("Not allowed by CORS"));
-      }
-    }
-  })
-);
+// ---------------- Credentials strategy ----------------
+//
+// LOCAL: .env contains GOOGLE_APPLICATION_CREDENTIALS=./your-key.json
+// CLOUD: set GOOGLE_APPLICATION_CREDENTIALS_JSON to the *full JSON* of the key
+//
+// This supports both without changing code.
+let translate;
 
-// Health check
-app.get("/", (_req, res) => {
-  res.json({ ok: true, service: "vintaa-translate-server" });
+try {
+  if (process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON) {
+    const creds = JSON.parse(process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON);
+    translate = new TranslateV2.Translate({ credentials: creds });
+    console.log('Using credentials from GOOGLE_APPLICATION_CREDENTIALS_JSON');
+  } else {
+    // Falls back to Application Default Credentials which will read the
+    // GOOGLE_APPLICATION_CREDENTIALS file path (from .env) when running locally.
+    translate = new TranslateV2.Translate();
+    console.log('Using credentials from GOOGLE_APPLICATION_CREDENTIALS file or default ADC');
+  }
+} catch (e) {
+  console.error('Failed to initialize Google Translate client:', e);
+  process.exit(1);
+}
+
+// ---------------- Routes ----------------
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, service: 'translate', ts: Date.now() });
 });
 
-// Translate endpoint
-app.post("/translate", async (req, res) => {
+/**
+ * Body: { text: string, source: "hi" | "te" | "en" | ... , target: "en" | ... }
+ */
+app.post('/translate', async (req, res) => {
   try {
     const { text, source, target } = req.body || {};
-    if (!text || !target) {
-      return res.status(400).json({ error: "Missing required fields: text, target" });
+
+    if (!text || !source || !target) {
+      return res.status(400).json({
+        error: 'Missing required fields. Provide { text, source, target }.'
+      });
     }
 
-    // Google Translate REST v2 (simple API key auth)
-    // Docs: https://cloud.google.com/translate/docs/basic/translating-text
-    const url = "https://translation.googleapis.com/language/translate/v2";
+    // Google Cloud Translate v2 expects (text, options) with { from, to }
+    const [translation] = await translate.translate(text, { from: source, to: target });
+    return res.json({ translatedText: translation });
 
-    const params = {
-      key: process.env.GOOGLE_API_KEY,
-      q: text,
-      target: target,
-    };
-    // Only include source if you provided one
-    if (source) params.source = source;
-
-    const { data } = await axios.post(url, null, { params, timeout: 10000 });
-    const translatedText = data?.data?.translations?.[0]?.translatedText ?? "";
-
-    res.json({ translatedText });
   } catch (err) {
-    console.error("Translate error:", err?.response?.data || err.message);
-    const status = err?.response?.status || 500;
-    res.status(status).json({
-      error: "Translation failed",
-      detail: err?.response?.data || err.message
-    });
+    console.error('Translate error:', err?.message || err);
+    return res.status(500).json({ error: 'Translation failed' });
   }
 });
 
+// ---------------- Start ----------------
 app.listen(PORT, () => {
-  console.log(`Translate server on http://localhost:${PORT}`);
+  console.log(`✅ Translate server running on http://localhost:${PORT}`);
 });

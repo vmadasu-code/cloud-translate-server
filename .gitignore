@@ -1,2 +1,18 @@
-node_modules/
+# dependencies
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# secrets (NEVER commit)
+.env
+*.json
+!package.json
+!package-lock.json
+
+# system
+.DS_Store
+
+github-token.txt
+*.json
 .env
